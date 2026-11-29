@@ -1,0 +1,52 @@
+name: Gerar APK Entrega Eletrica
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Configurar Java 17 (Android SDK)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Instalar dependências do projeto
+        run: npm install
+
+      - name: Compilar aplicação Web (Vite)
+        run: npm run build
+
+      - name: Criar estrutura nativa Android (Capacitor)
+        run: |
+          npx cap add android
+          npx cap sync android
+
+      - name: Adicionar permissões de GPS e Câmera no AndroidManifest
+        run: |
+          sed -i 's|</manifest>|    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.CAMERA" />\n</manifest>|' android/app/src/main/AndroidManifest.xml
+
+      - name: Compilar APK Debug via Gradle
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Disponibilizar APK para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: EntregaEletrica-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
