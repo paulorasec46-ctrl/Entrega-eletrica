@@ -1,0 +1,8 @@
+{
+  "appId": "br.com.entregaeletrica.app",
+  "appName": "Entrega Elétrica",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
