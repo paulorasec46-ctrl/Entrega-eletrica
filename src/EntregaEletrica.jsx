@@ -541,8 +541,22 @@ export default function EntregaEletrica() {
   const handleEntrarComGoogle = async () => {
   try {
     setErroAuth("");
+
+    try {
+      const testeKey = "__ee_storage_test__";
+      sessionStorage.setItem(testeKey, "1");
+      sessionStorage.removeItem(testeKey);
+    } catch {
+      setErroAuth(
+        "O navegador bloqueou o armazenamento temporário. Abra fora de aba anónima ou entre com CPF e senha."
+      );
+      return;
+    }
+
     const auth = getAuth();
     const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+
     const res = await signInWithPopup(auth, provider);
     const user = res.user;
 
@@ -564,9 +578,22 @@ export default function EntregaEletrica() {
     setSessaoUsuario(dadosSessao);
   } catch (err) {
     console.error("Erro Google Auth:", err);
-    setErroAuth("Não foi possível entrar com o Google neste aparelho.");
+    const codigo = err?.code || "";
+
+    if (codigo === "auth/web-storage-unsupported" || String(err?.message || "").includes("sessionStorage")) {
+      setErroAuth(
+        "Armazenamento de sessão indisponível neste navegador/WebView. Use o acesso com CPF e senha."
+      );
+    } else if (codigo === "auth/popup-blocked") {
+      setErroAuth("O navegador bloqueou a janela do Google. Permita pop-ups e tente novamente.");
+    } else if (codigo === "auth/popup-closed-by-user") {
+      setErroAuth("A janela de login do Google foi fechada antes de concluir.");
+    } else {
+      setErroAuth("Não foi possível entrar com o Google neste aparelho.");
+    }
   }
 };
+
 
 
   // Estado da Aba Cliente
