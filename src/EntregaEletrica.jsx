@@ -46,6 +46,7 @@ import {
   orderBy,
   runTransaction
 } from 'firebase/firestore';
+import PedidoChat from "./PedidoChat.jsx";
 
 // Configuração oficial do seu projeto Firebase embutida
 const DEFAULT_FIREBASE_CONFIG = {
@@ -2224,7 +2225,14 @@ export default function EntregaEletrica() {
                           </div>
                           <Bike className="w-8 h-8 text-emerald-400" />
                         </div>
-
+                        <PedidoChat
+  db={db}
+  pedidoId={pedidoClienteAtual?.id}
+  currentUserId={sessaoUsuario?.uid || sessaoUsuario?.id}
+  senderRole="cliente"
+  pedidoStatus={pedidoClienteAtual?.status}
+/>
+                        
                         {entregadorDoPedidoCliente?.lat &&
                           entregadorDoPedidoCliente?.lng && (
                             <button
