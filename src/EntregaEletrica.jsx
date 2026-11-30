@@ -46,8 +46,8 @@ import {
   orderBy,
   runTransaction
 } from 'firebase/firestore';
+import { getAuth, GoogleAuthProvider, signInWithPopup } from "firebase/auth";
 import PedidoChat from "./PedidoChat.jsx";
-
 // Configuração oficial do seu projeto Firebase embutida
 const DEFAULT_FIREBASE_CONFIG = {
   apiKey: "AIzaSyBWbMLiBwSgkBRWwDSiBeWRzUpj00kq1pU",
@@ -538,6 +538,36 @@ export default function EntregaEletrica() {
     aceitouRegulamento: false
   });
   const [processandoFotoAuth, setProcessandoFotoAuth] = useState(false);
+  const handleEntrarComGoogle = async () => {
+  try {
+    setErroAuth("");
+    const auth = getAuth();
+    const provider = new GoogleAuthProvider();
+    const res = await signInWithPopup(auth, provider);
+    const user = res.user;
+
+    const jaExiste =
+      clientesCadastrados.find((c) => c.email === user.email) ||
+      entregadores.find((e) => e.email === user.email);
+
+    const dadosSessao = jaExiste || {
+      id: user.uid,
+      nome: user.displayName || "Usuário Google",
+      email: user.email || "",
+      foto: user.photoURL || "",
+      tipo: tipoContaAuth || "cliente",
+      cpf: "",
+      loginGoogle: true,
+    };
+
+    localStorage.setItem("ee_sessao_autenticada_v9", JSON.stringify(dadosSessao));
+    setSessaoUsuario(dadosSessao);
+  } catch (err) {
+    console.error("Erro Google Auth:", err);
+    setErroAuth("Não foi possível entrar com o Google neste aparelho.");
+  }
+};
+
 
   // Estado da Aba Cliente
   const [coletaBairro, setColetaBairro] = useState("Centro");
