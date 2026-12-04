@@ -1811,14 +1811,16 @@ export default function EntregaEletrica() {
             
               /* ETAPA 1: LOGIN COM SENHA OU CADASTRO INICIAL */
               <div className="bg-[#0e1926] border border-slate-800 rounded-2xl p-4 space-y-4 shadow-xl"> 
-                <button
-  type="button"
-  onClick={handleEntrarComGoogle}
-  className="w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs flex items-center justify-center gap-2 shadow transition cursor-pointer mb-3"
->
-  <span className="font-extrabold text-sm text-blue-600">G</span>
-  <span>Entrar com Google</span>
-</button>
+                {!Capacitor.isNativePlatform() && (
+                  <button
+                    type="button"
+                    onClick={handleEntrarComGoogle}
+                    className="w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs flex items-center justify-center gap-2 shadow transition cursor-pointer mb-3"
+                  >
+                    <span className="font-extrabold text-sm text-blue-600">G</span>
+                    <span>Entrar com Google</span>
+                  </button>
+                )}
                 
                 {/* Seletor Entrar vs Criar Cadastro */}
                 <div className="grid grid-cols-2 gap-2 bg-[#070d14] p-1 rounded-xl border border-slate-800">
