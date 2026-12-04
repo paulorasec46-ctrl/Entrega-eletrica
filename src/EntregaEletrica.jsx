@@ -32,7 +32,6 @@ import {
   Sparkles,
   KeyRound,
   ShieldAlert,
-  Smartphone,
   LogIn
 } from 'lucide-react';
 import { initializeApp, getApps, getApp } from 'firebase/app';
@@ -46,7 +45,16 @@ import {
   orderBy,
   runTransaction
 } from 'firebase/firestore';
-import { getAuth, GoogleAuthProvider, signInWithPopup } from "firebase/auth";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signInAnonymously,
+  onAuthStateChanged
+} from "firebase/auth";
+import { Capacitor } from "@capacitor/core";
 import PedidoChat from "./PedidoChat.jsx";
 // Configuração oficial do seu projeto Firebase embutida
 const DEFAULT_FIREBASE_CONFIG = {
@@ -146,9 +154,9 @@ const CLAUSULAS_REGULAMENTO = [
       "O valor da entrega é pago 100% diretamente entre cliente e entregador (via PIX direto ou dinheiro). Os créditos pré-pagos ou planos de Passe Livre adquiridos pelos entregadores destinam-se exclusivamente ao custeio de uso tecnológico do sistema e não garantem volume mínimo de chamadas."
   },
   {
-    titulo: "5. Veracidade Cadastral, Segurança 2FA e LGPD",
+    titulo: "5. Veracidade Cadastral, Segurança e LGPD",
     texto:
-      "O usuário declara sob as penas da lei que o nome completo, RG, CPF, WhatsApp e foto de documento enviados são autênticos e próprios, autorizando seu armazenamento para segurança operacional, validação em duas etapas (2FA), auditoria antifraude e cumprimento legal, nos termos da Lei Geral de Proteção de Dados (Lei nº 13.709/2018)."
+      "O usuário declara sob as penas da lei que o nome completo, RG, CPF, WhatsApp e foto de documento enviados são autênticos e próprios, autorizando seu armazenamento para segurança operacional, auditoria antifraude e cumprimento legal, nos termos da Lei Geral de Proteção de Dados (Lei nº 13.709/2018)."
   }
 ];
 
@@ -162,11 +170,6 @@ function formatarCpf(valor) {
   if (d.length <= 6) return `${d.slice(0, 3)}.${d.slice(3)}`;
   if (d.length <= 9) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6)}`;
   return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
-}
-
-// Gera código numérico de 6 dígitos para verificação em 2 etapas (2FA)
-function gerarCodigo2FA() {
-  return String(Math.floor(100000 + Math.random() * 900000));
 }
 
 // Validação matemática oficial dos 2 dígitos verificadores do CPF (Receita Federal)
@@ -202,6 +205,29 @@ function validarRgReal(rgStr) {
   if (/^(\d)\1+$/.test(digitos)) return false;
   if ("01234567890".includes(digitos) || "9876543210".includes(digitos)) return false;
   return true;
+}
+
+// Senha com hash SHA-256 (crypto.subtle). Senhas antigas em texto puro
+// continuam valendo uma vez e são migradas para hash no login.
+async function hashSenha(senha) {
+  try {
+    const dados = new TextEncoder().encode(`ee:${senha}`);
+    const buf = await crypto.subtle.digest("SHA-256", dados);
+    return (
+      "sha256:" +
+      [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
+    );
+  } catch (e) {
+    return senha;
+  }
+}
+
+async function senhaConfere(senhaDigitada, senhaSalva) {
+  if (!senhaSalva) return senhaDigitada === "123456";
+  if (String(senhaSalva).startsWith("sha256:")) {
+    return (await hashSenha(senhaDigitada)) === senhaSalva;
+  }
+  return senhaDigitada === senhaSalva;
 }
 
 // Compacta imagem selecionada da câmera/galeria para Base64 leve
@@ -459,6 +485,10 @@ export default function EntregaEletrica() {
 
   // Estado do Firebase
   const [db, setDb] = useState(null);
+  const [auth, setAuth] = useState(null);
+  const [authPronto, setAuthPronto] = useState(false);
+  const [authErro, setAuthErro] = useState("");
+  const [adminPinConfig, setAdminPinConfig] = useState("");
   const [nuvemAtiva, setNuvemAtiva] = useState(false);
 
   // Configurações globais da plataforma
@@ -500,13 +530,13 @@ export default function EntregaEletrica() {
     return salvo ? JSON.parse(salvo) : {};
   });
 
-  // ================= PORTÃO DE ACESSO: SENHA + VERIFICAÇÃO EM 2 ETAPAS (2FA) =================
+  // ================= PORTÃO DE ACESSO: CPF + SENHA =================
   const [sessaoUsuario, setSessaoUsuario] = useState(() => {
     const salvo = localStorage.getItem("ee_sessao_autenticada_v9");
     return salvo ? JSON.parse(salvo) : null;
   });
 
-  // Modo da tela de acesso: "login" | "cadastro" | "2fa"
+  // Modo da tela de acesso: "login" | "cadastro"
   const [modoAuth, setModoAuth] = useState("login");
   const [tipoContaAuth, setTipoContaAuth] = useState("cliente"); // "cliente" | "entregador"
   const [mostrarSenhaAuth, setMostrarSenhaAuth] = useState(false);
@@ -515,11 +545,6 @@ export default function EntregaEletrica() {
   const [loginCpf, setLoginCpf] = useState("");
   const [loginSenha, setLoginSenha] = useState("");
   const [erroAuth, setErroAuth] = useState("");
-
-  // Estado da Etapa 2 (2FA - Código de 6 dígitos)
-  const [desafio2FA, setDesafio2FA] = useState(null);
-  const [codigo2FADigitado, setCodigo2FADigitado] = useState("");
-  const [erro2FA, setErro2FA] = useState("");
 
   // Campos de Cadastro Inicial (Cliente ou Entregador) com Senha Obrigatória
   const [cadastroForm, setCadastroForm] = useState({
@@ -538,61 +563,91 @@ export default function EntregaEletrica() {
     aceitouRegulamento: false
   });
   const [processandoFotoAuth, setProcessandoFotoAuth] = useState(false);
-  const handleEntrarComGoogle = async () => {
-  try {
-    setErroAuth("");
+  // Cria/recupera a sessão a partir de um usuário Google (popup ou redirect).
+  const handleUsuarioGoogle = async (user) => {
+    const clienteExistente = clientesCadastrados.find(
+      (c) => c.email === user.email
+    );
+    const entregadorExistente = !clienteExistente
+      ? entregadores.find((e) => e.email === user.email)
+      : null;
+    const existente = clienteExistente || entregadorExistente;
+    const tipo = existente
+      ? clienteExistente
+        ? "cliente"
+        : "entregador"
+      : tipoContaAuth || "cliente";
 
-    try {
-      const testeKey = "__ee_storage_test__";
-      sessionStorage.setItem(testeKey, "1");
-      sessionStorage.removeItem(testeKey);
-    } catch {
-      setErroAuth(
-        "O navegador bloqueou o armazenamento temporário. Abra fora de aba anónima ou entre com CPF e senha."
-      );
-      return;
-    }
-
-    const auth = getAuth();
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: "select_account" });
-
-    const res = await signInWithPopup(auth, provider);
-    const user = res.user;
-
-    const jaExiste =
-      clientesCadastrados.find((c) => c.email === user.email) ||
-      entregadores.find((e) => e.email === user.email);
-
-    const dadosSessao = jaExiste || {
-      id: user.uid,
-      nome: user.displayName || "Usuário Google",
+    const dadosSessao = {
+      id: existente?.id || user.uid,
+      nome: existente?.nome || user.displayName || "Usuário Google",
       email: user.email || "",
       foto: user.photoURL || "",
-      tipo: tipoContaAuth || "cliente",
-      cpf: "",
-      loginGoogle: true,
+      tipo,
+      cpf: existente?.cpf || "",
+      loginGoogle: true
     };
 
     localStorage.setItem("ee_sessao_autenticada_v9", JSON.stringify(dadosSessao));
     setSessaoUsuario(dadosSessao);
-  } catch (err) {
-    console.error("Erro Google Auth:", err);
-    const codigo = err?.code || "";
+    setAbaAtiva(tipo === "entregador" ? "entregador" : "cliente");
+  };
 
-    if (codigo === "auth/web-storage-unsupported" || String(err?.message || "").includes("sessionStorage")) {
-      setErroAuth(
-        "Armazenamento de sessão indisponível neste navegador/WebView. Use o acesso com CPF e senha."
-      );
-    } else if (codigo === "auth/popup-blocked") {
-      setErroAuth("O navegador bloqueou a janela do Google. Permita pop-ups e tente novamente.");
-    } else if (codigo === "auth/popup-closed-by-user") {
-      setErroAuth("A janela de login do Google foi fechada antes de concluir.");
-    } else {
-      setErroAuth("Não foi possível entrar com o Google neste aparelho.");
+  const handleEntrarComGoogle = async () => {
+    try {
+      setErroAuth("");
+
+      try {
+        const testeKey = "__ee_storage_test__";
+        sessionStorage.setItem(testeKey, "1");
+        sessionStorage.removeItem(testeKey);
+      } catch {
+        setErroAuth(
+          "O navegador bloqueou o armazenamento temporário. Abra fora de aba anónima ou entre com CPF e senha."
+        );
+        return;
+      }
+
+      const firebaseAuth =
+        auth ||
+        getAuth(
+          getApps().length ? getApp() : initializeApp(DEFAULT_FIREBASE_CONFIG)
+        );
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+
+      // No APK Android (Capacitor) o popup não funciona: usa redirect.
+      if (Capacitor.isNativePlatform()) {
+        await signInWithRedirect(firebaseAuth, provider);
+        return;
+      }
+
+      const res = await signInWithPopup(firebaseAuth, provider);
+      await handleUsuarioGoogle(res.user);
+    } catch (err) {
+      console.error("Erro Google Auth:", err);
+      const codigo = err?.code || "";
+
+      if (
+        codigo === "auth/web-storage-unsupported" ||
+        String(err?.message || "").includes("sessionStorage")
+      ) {
+        setErroAuth(
+          "Armazenamento de sessão indisponível neste navegador/WebView. Use o acesso com CPF e senha."
+        );
+      } else if (codigo === "auth/popup-blocked") {
+        setErroAuth("O navegador bloqueou a janela do Google. Permita pop-ups e tente novamente.");
+      } else if (codigo === "auth/popup-closed-by-user") {
+        setErroAuth("A janela de login do Google foi fechada antes de concluir.");
+      } else if (codigo === "auth/operation-not-allowed") {
+        setErroAuth(
+          "Login com Google não está ativado no Firebase Console (Authentication > Sign-in method > Google)."
+        );
+      } else {
+        setErroAuth("Não foi possível entrar com o Google neste aparelho.");
+      }
     }
-  }
-};
+  };
 
 
 
@@ -624,22 +679,54 @@ export default function EntregaEletrica() {
   const pedidosNotificadosRef = useRef(new Set());
   const cargaInicialPedidosRef = useRef(true);
 
-  // Inicializa Firebase automaticamente ao abrir o app
+  // Inicializa Firebase uma vez e faz login anônimo, para que o Firestore
+  // (regras: request.auth != null) sincronize pedidos entre os celulares.
+  // Sem o login anônimo o app cai para Modo Local (só neste aparelho).
   useEffect(() => {
+    let unsubAuth = null;
     try {
       const app = getApps().length ? getApp() : initializeApp(DEFAULT_FIREBASE_CONFIG);
-      const firestore = getFirestore(app);
-      setDb(firestore);
-      setNuvemAtiva(true);
+      const firebaseAuth = getAuth(app);
+      setAuth(firebaseAuth);
+      setDb(getFirestore(app));
+
+      // Volta do login Google por redirect (APK Android).
+      getRedirectResult(firebaseAuth)
+        .then((res) => {
+          if (res?.user) handleUsuarioGoogle(res.user);
+        })
+        .catch(() => {});
+
+      unsubAuth = onAuthStateChanged(firebaseAuth, async (user) => {
+        if (user) {
+          setAuthPronto(true);
+          setAuthErro("");
+          setNuvemAtiva(true);
+        } else {
+          try {
+            await signInAnonymously(firebaseAuth);
+          } catch (err) {
+            console.error("Erro ao entrar anonimamente no Firebase:", err);
+            setAuthErro(err?.code || "auth/operation-not-allowed");
+            setAuthPronto(true);
+            setNuvemAtiva(false);
+          }
+        }
+      });
     } catch (err) {
       console.error("Erro ao iniciar Firebase:", err);
+      setAuthErro("firebase-init");
+      setAuthPronto(true);
       setNuvemAtiva(false);
     }
+    return () => {
+      if (unsubAuth) unsubAuth();
+    };
   }, []);
 
-  // Sincronização em tempo real com Firestore
+  // Sincronização em tempo real com Firestore (só depois do login anônimo).
   useEffect(() => {
-    if (!db) return;
+    if (!db || !authPronto || authErro) return;
 
     const unsubPedidos = onSnapshot(
       query(collection(db, "pedidos"), orderBy("criadoEm", "desc")),
@@ -718,6 +805,12 @@ export default function EntregaEletrica() {
           if (typeof dados.taxaPlataforma === "number") {
             setTaxaPlataforma(dados.taxaPlataforma);
           }
+          if (
+            typeof dados.adminPin === "string" &&
+            dados.adminPin.trim().length >= 4
+          ) {
+            setAdminPinConfig(dados.adminPin.trim());
+          }
           if (typeof dados.adminPixChave === "string") {
             setAdminPixChave(dados.adminPixChave);
             localStorage.setItem("ee_admin_pix_chave", dados.adminPixChave);
@@ -742,7 +835,7 @@ export default function EntregaEletrica() {
       unsubRecargas();
       unsubConfig();
     };
-  }, [db]);
+  }, [db, authPronto, authErro]);
 
   // Perfil autenticado atual (Cliente ou Entregador)
   const perfilCliente =
@@ -845,22 +938,49 @@ export default function EntregaEletrica() {
     };
   }, [db, entregadorAtual?.id, entregadorAtual?.online, entregadorAtual?.status]);
 
-  // ================= FUNÇÕES DE LOGIN + VERIFICAÇÃO EM 2 ETAPAS (2FA) =================
-  const iniciarVerificacao2FA = ({ usuario, tipo, origemAcao }) => {
-    const codigo = gerarCodigo2FA();
-    setDesafio2FA({
-      usuario,
+  // ================= FUNÇÕES DE LOGIN E CADASTRO =================
+  // Cria a sessão local (CPF + senha) e migra senha antiga em texto puro para hash.
+  const entrarComUsuario = async (usuario, tipo) => {
+    let usuarioFinal = usuario;
+    const senhaSalva = usuario.senhaHash || "123456";
+    if (!String(senhaSalva).startsWith("sha256:")) {
+      try {
+        const senhaParaHash = loginSenha.trim() || senhaSalva;
+        const novoHash = await hashSenha(senhaParaHash);
+        usuarioFinal = { ...usuario, senhaHash: novoHash };
+        if (tipo === "cliente") {
+          const atualizados = [
+            usuarioFinal,
+            ...clientesCadastrados.filter((c) => c.id !== usuarioFinal.id)
+          ];
+          setClientesCadastrados(atualizados);
+          localStorage.setItem("ee_clientes_v9", JSON.stringify(atualizados));
+          if (db) {
+            try {
+              await setDoc(doc(db, "clientes", usuarioFinal.id), usuarioFinal, {
+                merge: true
+              });
+            } catch (err) {}
+          }
+        } else {
+          await salvarEntregador(usuarioFinal);
+        }
+      } catch (err) {}
+    }
+    const novaSessao = {
+      id: usuarioFinal.id,
       tipo,
-      origemAcao,
-      codigo,
-      expiraEm: Date.now() + 5 * 60 * 1000
-    });
-    setCodigo2FADigitado("");
-    setErro2FA("");
-    setModoAuth("2fa");
+      nome: usuarioFinal.nome,
+      cpf: usuarioFinal.cpf,
+      autenticadoEm: Date.now()
+    };
+    setSessaoUsuario(novaSessao);
+    localStorage.setItem("ee_sessao_autenticada_v9", JSON.stringify(novaSessao));
+    setAbaAtiva(tipo === "entregador" ? "entregador" : "cliente");
+    setErroAuth("");
   };
 
-  const handleEtapa1Login = (e) => {
+  const handleEtapa1Login = async (e) => {
     e.preventDefault();
     const cpfLimpo = limparDocumento(loginCpf);
     const senha = loginSenha.trim();
@@ -890,18 +1010,13 @@ export default function EntregaEletrica() {
       return;
     }
 
-    const senhaSalva = encontrado.senhaHash || "123456";
-    if (senha !== senhaSalva) {
+    if (!(await senhaConfere(senha, encontrado.senhaHash))) {
       setErroAuth("Senha incorreta. Tente novamente.");
       return;
     }
 
     setErroAuth("");
-    iniciarVerificacao2FA({
-      usuario: encontrado,
-      tipo: tipoContaAuth,
-      origemAcao: "login"
-    });
+    await entrarComUsuario(encontrado, tipoContaAuth);
   };
 
   const handleFotoCadastroChange = async (e) => {
@@ -940,7 +1055,7 @@ export default function EntregaEletrica() {
       return;
     }
     if (whatsLimpo.length < 10) {
-      setErroAuth("Informe um WhatsApp válido com DDD (ex.: 32999998888) para validação 2FA.");
+      setErroAuth("Informe um WhatsApp válido com DDD (ex.: 32999998888).");
       return;
     }
     if (senha.length < 6) {
@@ -975,9 +1090,8 @@ export default function EntregaEletrica() {
         rg: rgLimpo,
         cpf: cpfFormatado,
         whatsapp: whatsLimpo,
-        senhaHash: senha,
+        senhaHash: await hashSenha(senha),
         fotoDocumento: cadastroForm.fotoDocumento,
-        verificado2FA: false,
         aceitouRegulamentoEm: Date.now(),
         cadastradoEm: Date.now()
       };
@@ -995,11 +1109,7 @@ export default function EntregaEletrica() {
       }
 
       setErroAuth("");
-      iniciarVerificacao2FA({
-        usuario: novoCliente,
-        tipo: "cliente",
-        origemAcao: "cadastro"
-      });
+      await entrarComUsuario(novoCliente, "cliente");
     } else {
       const potencia = Number(cadastroForm.potenciaW) || 350;
       const vel = Number(cadastroForm.velMax) || 32;
@@ -1011,7 +1121,7 @@ export default function EntregaEletrica() {
         rg: rgLimpo,
         cpf: cpfFormatado,
         whatsapp: whatsLimpo,
-        senhaHash: senha,
+        senhaHash: await hashSenha(senha),
         fotoDocumento: cadastroForm.fotoDocumento,
         chavePix: cadastroForm.chavePix.trim(),
         veiculo: `${cadastroForm.veiculo.trim()} (${potencia}W • ${vel} km/h)`,
@@ -1025,84 +1135,13 @@ export default function EntregaEletrica() {
         lat: null,
         lng: null,
         gpsAtualizadoEm: null,
-        verificado2FA: false,
         aceitouRegulamentoEm: Date.now()
       };
 
       await salvarEntregador(novoEnt);
       setErroAuth("");
-      iniciarVerificacao2FA({
-        usuario: novoEnt,
-        tipo: "entregador",
-        origemAcao: "cadastro"
-      });
+      await entrarComUsuario(novoEnt, "entregador");
     }
-  };
-
-  // Etapa 2: Validar código de 6 dígitos (2FA) e liberar entrada no aplicativo
-  const handleConfirmar2FA = async (e) => {
-    e.preventDefault();
-    if (!desafio2FA) return;
-
-    if (Date.now() > desafio2FA.expiraEm) {
-      setErro2FA("Código expirado. Toque em Reenviar Código 2FA.");
-      return;
-    }
-
-    if (codigo2FADigitado.trim() !== desafio2FA.codigo) {
-      setErro2FA("Código de 6 dígitos incorreto. Confira o código exibido/enviado.");
-      return;
-    }
-
-    const usuarioValidado = {
-      ...desafio2FA.usuario,
-      verificado2FA: true,
-      ultimoLogin2FA: Date.now()
-    };
-
-    if (desafio2FA.tipo === "cliente") {
-      const atualizados = [
-        usuarioValidado,
-        ...clientesCadastrados.filter((c) => c.id !== usuarioValidado.id)
-      ];
-      setClientesCadastrados(atualizados);
-      localStorage.setItem("ee_clientes_v9", JSON.stringify(atualizados));
-      if (db) {
-        try {
-          await setDoc(doc(db, "clientes", usuarioValidado.id), usuarioValidado, {
-            merge: true
-          });
-        } catch (err) {}
-      }
-      setAbaAtiva("cliente");
-    } else {
-      await salvarEntregador(usuarioValidado);
-      setAbaAtiva("entregador");
-    }
-
-    const novaSessao = {
-      id: usuarioValidado.id,
-      tipo: desafio2FA.tipo,
-      nome: usuarioValidado.nome,
-      cpf: usuarioValidado.cpf,
-      autenticadoEm: Date.now()
-    };
-    setSessaoUsuario(novaSessao);
-    localStorage.setItem("ee_sessao_autenticada_v9", JSON.stringify(novaSessao));
-    setDesafio2FA(null);
-    setCodigo2FADigitado("");
-    setErro2FA("");
-  };
-
-  const handleEnviarCodigo2FAWhatsapp = () => {
-    if (!desafio2FA) return;
-    const fone = limparDocumento(desafio2FA.usuario.whatsapp);
-    if (!fone) return;
-    const numero = fone.startsWith("55") ? fone : `55${fone}`;
-    const msg = encodeURIComponent(
-      `Entrega Elétrica Muriaé - Seu código de verificação em 2 etapas (2FA) é: ${desafio2FA.codigo}`
-    );
-    window.open(`https://wa.me/${numero}?text=${msg}`, "_blank");
   };
 
   const handleSairDaConta = () => {
@@ -1181,7 +1220,8 @@ export default function EntregaEletrica() {
 
   const handleConfirmarSenhaAdmin = (e) => {
     e.preventDefault();
-    if (senhaDigitada.trim() === ADMIN_PIN) {
+    const pinEfetivo = adminPinConfig || ADMIN_PIN;
+    if (senhaDigitada.trim() === pinEfetivo) {
       setAdminDesbloqueado(true);
       setModalSenhaAberto(false);
       setAbaAtiva("admin");
@@ -1427,7 +1467,8 @@ export default function EntregaEletrica() {
     });
   };
 
-  // Entregador recusa chamado disponível -> avisa o cliente na hora e mantém busca ativa por outros entregadores
+  // Entregador recusa chamado disponível -> avisa o cliente na hora e mantém busca ativa por outros entregadores.
+  // Se a corrida já tinha sido aceita por ele, devolve a taxa descontada no aceite.
   const handleRecusarCorrida = async (pedido) => {
     if (!entregadorAtual || !pedido) return;
     const pedidoId = pedido.id;
@@ -1450,6 +1491,24 @@ export default function EntregaEletrica() {
     );
 
     if (!jaRegistrado) {
+      const corridaEraMinha =
+        (pedido.status === "coletando" || pedido.status === "em_rota") &&
+        pedido.entregadorId === entregadorAtual.id;
+
+      if (corridaEraMinha && !entregadorAtual.passeLivre) {
+        const taxaDevolvida = Number(
+          (pedido.valorTaxa || (pedido.valor * taxaPlataforma) / 100).toFixed(2)
+        );
+        if (taxaDevolvida > 0) {
+          await salvarEntregador({
+            ...entregadorAtual,
+            creditos: Number(
+              ((entregadorAtual.creditos || 0) + taxaDevolvida).toFixed(2)
+            )
+          });
+        }
+      }
+
       const novoRegistro = {
         entregadorId: entregadorAtual.id,
         entregadorNome: entregadorAtual.nome,
@@ -1716,7 +1775,21 @@ export default function EntregaEletrica() {
 
       {/* Conteúdo Principal */}
       <main className="flex-1 max-w-xl w-full mx-auto p-4 space-y-4">
-        {/* ================= PORTÃO DE SEGURANÇA (SENHA + 2FA) ================= */}
+        {authErro && (
+          <div className="bg-amber-500/15 border border-amber-500/40 rounded-xl p-3 text-xs text-amber-200">
+            <strong>Sincronização desligada (Modo Local):</strong> o login anônimo
+            não está ativado no Firebase. Ative em Firebase Console &gt;
+            Authentication &gt; Sign-in method &gt; Anônimo. Enquanto isso, o app
+            funciona só neste aparelho e o entregador não recebe os pedidos de
+            outros celulares.
+          </div>
+        )}
+        {!authPronto && (
+          <div className="bg-[#0e1926] border border-slate-800 rounded-xl p-3 text-xs text-slate-400 text-center">
+            Conectando ao Firebase...
+          </div>
+        )}
+        {/* ================= PORTÃO DE ACESSO (CPF + SENHA) ================= */}
         {!sessaoUsuario && !adminDesbloqueado ? (
           <div className="space-y-4">
             {/* Banner de Segurança */}
@@ -1726,113 +1799,16 @@ export default function EntregaEletrica() {
               </div>
               <div>
                 <h2 className="font-bold text-sm text-white">
-                  Acesso Protegido por Senha + 2 Etapas (2FA)
+                  Acesso Protegido por CPF e Senha
                 </h2>
                 <p className="text-[11px] text-slate-300 mt-0.5">
                   Para segurança de clientes e entregadores em Muriaé, o acesso exige
-                  CPF, senha pessoal e código de validação de 6 dígitos.
+                  CPF e senha pessoal cadastrados.
                 </p>
               </div>
             </div>
 
-            {modoAuth === "2fa" && desafio2FA ? (
-              /* ETAPA 2: VALIDAÇÃO EM DUAS ETAPAS (2FA) */
-              <form
-                onSubmit={handleConfirmar2FA}
-                className="bg-[#0e1926] border-2 border-sky-500/50 rounded-2xl p-5 space-y-4 shadow-2xl"
-              >
-                <div className="flex items-center gap-2 text-sky-400">
-                  <Smartphone className="w-5 h-5" />
-                  <h3 className="font-bold text-base text-white">
-                    Etapa 2 de 2 • Verificação 2FA
-                  </h3>
-                </div>
-
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Olá <strong>{desafio2FA.usuario.nome}</strong>! Confirme o código de
-                  segurança de <strong>6 dígitos</strong> para validar sua identidade e
-                  liberar o aplicativo:
-                </p>
-
-                {/* Cartão do Código 2FA Gerado */}
-                <div className="bg-[#070d14] border border-emerald-500/40 rounded-xl p-3.5 text-center space-y-1.5">
-                  <span className="text-[10px] uppercase tracking-widest text-slate-400 block">
-                    Seu Código de Segurança 2FA
-                  </span>
-                  <div className="text-2xl font-mono font-extrabold tracking-[0.35em] text-emerald-400">
-                    {desafio2FA.codigo}
-                  </div>
-                  {desafio2FA.usuario.whatsapp && (
-                    <button
-                      type="button"
-                      onClick={handleEnviarCodigo2FAWhatsapp}
-                      className="mt-1 inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline font-semibold"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" /> Receber também no WhatsApp (
-                      {desafio2FA.usuario.whatsapp})
-                    </button>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1">
-                    Digite o código de 6 dígitos *
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    required
-                    autoFocus
-                    value={codigo2FADigitado}
-                    onChange={(e) =>
-                      setCodigo2FADigitado(e.target.value.replace(/\D/g, "").slice(0, 6))
-                    }
-                    placeholder="000000"
-                    className="w-full bg-[#070d14] border border-slate-700 rounded-xl px-3 py-3 text-center text-xl font-mono tracking-[0.3em] text-white"
-                  />
-                </div>
-
-                {erro2FA && (
-                  <p className="text-xs text-rose-400 font-semibold text-center">
-                    {erro2FA}
-                  </p>
-                )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDesafio2FA(null);
-                      setModoAuth("login");
-                    }}
-                    className="py-2.5 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold"
-                  >
-                    Voltar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      iniciarVerificacao2FA({
-                        usuario: desafio2FA.usuario,
-                        tipo: desafio2FA.tipo,
-                        origemAcao: desafio2FA.origemAcao
-                      })
-                    }
-                    className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs font-bold"
-                  >
-                    Gerar Novo Código
-                  </button>
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm"
-                >
-                  Validar 2FA e Entrar no Aplicativo
-                </button>
-              </form>
-            ) : (
+            
               /* ETAPA 1: LOGIN COM SENHA OU CADASTRO INICIAL */
               <div className="bg-[#0e1926] border border-slate-800 rounded-2xl p-4 space-y-4 shadow-xl"> 
                 <button
@@ -1964,7 +1940,7 @@ export default function EntregaEletrica() {
                       className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2"
                     >
                       <LogIn className="w-4 h-4" />
-                      Continuar para Verificação 2FA
+                      Entrar
                     </button>
                   </form>
                 ) : (
@@ -2020,7 +1996,7 @@ export default function EntregaEletrica() {
 
                     <div>
                       <label className="block text-xs text-slate-300 mb-1">
-                        WhatsApp com DDD (para código 2FA) *
+                        WhatsApp com DDD *
                       </label>
                       <input
                         type="text"
@@ -2209,12 +2185,11 @@ export default function EntregaEletrica() {
                       type="submit"
                       className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm"
                     >
-                      Cadastrar e Avançar para Código 2FA
+                      Cadastrar e Entrar
                     </button>
                   </form>
                 )}
               </div>
-            )}
           </div>
         ) : (
           <>
@@ -2445,14 +2420,20 @@ export default function EntregaEletrica() {
                     )}
 
                     <div className="flex gap-2">
-                      <button
-                        onClick={() =>
-                          handleAvancarStatusPedido(pedidoClienteAtual, "concluida")
-                        }
-                        className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm"
-                      >
-                        Confirmar Recebimento
-                      </button>
+                      {pedidoClienteAtual.status === "em_rota" ? (
+                        <button
+                          onClick={() =>
+                            handleAvancarStatusPedido(pedidoClienteAtual, "concluida")
+                          }
+                          className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm"
+                        >
+                          Confirmar Recebimento
+                        </button>
+                      ) : (
+                        <div className="flex-1 py-2.5 rounded-xl bg-slate-800/60 border border-slate-700 text-slate-400 text-xs font-bold text-center">
+                          Aguardando o entregador chegar com o pedido...
+                        </div>
+                      )}
 
                       {pedidoClienteAtual.status !== "em_rota" && (
                         <button
@@ -2472,7 +2453,7 @@ export default function EntregaEletrica() {
                         <span className="text-slate-400">Cliente: </span>
                         <strong className="text-white">{perfilCliente.nome}</strong>
                         <span className="text-emerald-400 ml-2 font-semibold">
-                          ✓ 2FA Ativo
+                          ✓ Conta ativa
                         </span>
                       </div>
                       <span className="text-slate-400">CPF {perfilCliente.cpf}</span>
@@ -2655,7 +2636,7 @@ export default function EntregaEletrica() {
                   <div className="flex items-center justify-between">
                     <div>
                       <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block">
-                        Entregador Autenticado (2FA)
+                        Entregador Autenticado
                       </span>
                       <h2 className="font-bold text-white text-base mt-0.5">
                         {entregadorAtual.nome}
@@ -2690,7 +2671,7 @@ export default function EntregaEletrica() {
                       </span>
 
                       <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">
-                        ✓ Senha + 2FA Validados
+                        ✓ Senha Validada
                       </span>
 
                       {entregadorAtual.online && (
@@ -2831,6 +2812,14 @@ export default function EntregaEletrica() {
                         <strong>Item:</strong> {corridaAtivaEntregador.descricao}
                       </p>
                     </div>
+
+                    <PedidoChat
+                      db={db}
+                      pedidoId={corridaAtivaEntregador.id}
+                      currentUserId={sessaoUsuario?.id}
+                      senderRole="entregador"
+                      pedidoStatus={corridaAtivaEntregador.status}
+                    />
 
                     {corridaAtivaEntregador.status === "coletando" ? (
                       <div className="space-y-2">

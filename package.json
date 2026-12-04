@@ -1,4 +1,3 @@
-
 {
   "name": "entrega-eletrica",
   "private": true,
@@ -11,6 +10,7 @@
   "dependencies": {
     "@capacitor/android": "^6.1.2",
     "@capacitor/core": "^6.1.2",
+    "@capacitor/local-notifications": "^6.1.2",
     "firebase": "^10.14.1",
     "lucide-react": "^0.454.0",
     "react": "^18.3.1",

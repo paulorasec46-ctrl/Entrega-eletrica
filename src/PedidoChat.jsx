@@ -8,7 +8,7 @@ import {
   serverTimestamp
 } from "firebase/firestore";
 
-const STATUS_ATIVOS = ["aceito", "a_caminho", "em_andamento"];
+const STATUS_ATIVOS = ["coletando", "em_rota", "aceito", "a_caminho", "em_andamento"];
 
 const MENSAGENS_RAPIDAS = {
   cliente: [

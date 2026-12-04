@@ -1,0 +1,44 @@
+rules_version = '2';
+
+// Regras do Entrega Elétrica (Muriaé - MG).
+// O app entra no Firebase com login anônimo (signInAnonymously) ao abrir,
+// por isso todas as leituras/escritas exigem request.auth != null.
+// O login por CPF + senha do app é só a sessão local (localStorage);
+// a autenticação que o Firestore enxerga é a anônima do Firebase Auth.
+// Exclusão (delete) é proibida em tudo: cancelamento é feito por status.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /pedidos/{pedidoId} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+
+      match /mensagens/{mensagemId} {
+        allow read, create, update: if request.auth != null;
+        allow delete: if false;
+      }
+    }
+
+    match /entregadores/{entregadorId} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    match /clientes/{clienteId} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    match /recargas/{recargaId} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    match /config/{docId} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null;
+      allow delete: if false;
+    }
+  }
+}
